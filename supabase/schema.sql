@@ -71,3 +71,28 @@ $$;
 revoke all on public.fs_events from anon, authenticated;
 grant execute on function public.fs_get_event(text, integer) to anon, authenticated;
 grant execute on function public.fs_put_event(text, jsonb, integer) to anon, authenticated;
+
+-- Пульс для keep-alive: каждый вызов — настоящая запись в базу.
+-- Supabase не считает пустые чтения достаточной активностью для бесплатного проекта.
+create table if not exists public.fs_heartbeat (
+  id         integer primary key default 1 check (id = 1),
+  beats      bigint not null default 0,
+  last_at    timestamptz not null default now()
+);
+insert into public.fs_heartbeat (id) values (1) on conflict (id) do nothing;
+alter table public.fs_heartbeat enable row level security;
+revoke all on public.fs_heartbeat from anon, authenticated;
+
+create or replace function public.fs_heartbeat()
+returns jsonb
+language sql
+security definer
+set search_path = public
+as $$
+  update public.fs_heartbeat
+     set beats = beats + 1, last_at = now()
+   where id = 1
+  returning jsonb_build_object('beats', beats, 'last_at', last_at, 'events', (select count(*) from public.fs_events));
+$$;
+
+grant execute on function public.fs_heartbeat() to anon, authenticated;

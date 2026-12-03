@@ -1,30 +1,38 @@
-# Ежедневный запрос к Supabase, чтобы бесплатный проект не засыпал
-# (Supabase приостанавливает бесплатные проекты после 7 дней без активности).
+# Не даём бесплатному проекту Supabase заснуть.
+# Supabase не считает пустые чтения активностью, поэтому каждый запуск
+# делает настоящую запись в базу (функция fs_heartbeat) и одно чтение.
 name: supabase-keepalive
 
 on:
   schedule:
-    - cron: '17 3 * * *'   # каждый день в 03:17 UTC (09:17 по Бишкеку)
-  workflow_dispatch:        # можно запустить вручную: Actions → supabase-keepalive → Run workflow
+    - cron: '17 */6 * * *'  # 4 раза в день; GitHub может задерживать запуски на несколько часов
+  workflow_dispatch:        # ручной запуск: Actions → supabase-keepalive → Run workflow
 
 permissions:
-  actions: write            # чтобы продлевать само расписание (см. последний шаг)
+  actions: write            # чтобы продлевать само расписание (последний шаг)
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Запрос к базе FamilySplit
+      - name: Запись и чтение в базе FamilySplit
         run: |
-          URL=$(grep -oP "SUPABASE_URL = '\K[^']+" <(curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/js/config.js"))
-          KEY=$(grep -oP "SUPABASE_ANON_KEY = '\K[^']+" <(curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/js/config.js"))
+          CFG=$(curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/js/config.js")
+          URL=$(grep -oP "SUPABASE_URL = '\K[^']+" <<< "$CFG")
+          KEY=$(grep -oP "SUPABASE_ANON_KEY = '\K[^']+" <<< "$CFG")
+          call() {
+            curl -s -o /tmp/out -w '%{http_code}' -X POST "$URL/rest/v1/rpc/$1" \
+              -H "apikey: $KEY" -H "Content-Type: application/json" -d "$2"
+          }
           for i in 1 2 3; do
-            code=$(curl -s -o /tmp/out -w '%{http_code}' -X POST "$URL/rest/v1/rpc/fs_get_event" \
-              -H "apikey: $KEY" -H "Content-Type: application/json" \
-              -d '{"p_id":"00000000000000000000000000000000"}')
-            echo "HTTP $code: $(cat /tmp/out)"
-            [ "$code" = "200" ] && exit 0
-            sleep 20
+            code=$(call fs_heartbeat '{}')
+            echo "heartbeat HTTP $code: $(cat /tmp/out)"
+            if [ "$code" = "200" ] && grep -q '"beats"' /tmp/out; then
+              code=$(call fs_get_event '{"p_id":"00000000000000000000000000000000"}')
+              echo "read HTTP $code"
+              exit 0
+            fi
+            sleep 30
           done
           echo "::error::Supabase не ответил. Возможно, проект приостановлен — откройте supabase.com и нажмите Restore."
           exit 1
